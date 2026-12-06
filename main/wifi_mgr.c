@@ -1784,6 +1784,9 @@ static void wifi_deferred_work_task(void* pvParameters) {
 static void wifi_reconnect_task(void* pvParameters) {
     const TickType_t reconnect_delay = pdMS_TO_TICKS(5000); // 5 seconds
     const TickType_t ap_client_check_delay = pdMS_TO_TICKS(10000); // 10 seconds
+    // Pause for AP clients at most 3 x 10 s, then reconnect STA anyway.
+    #define AP_CLIENT_MAX_PAUSES 3
+    int ap_client_pause_count = 0;
     const TickType_t home_check_interval = pdMS_TO_TICKS(300000); // 5 Minutes
     TickType_t last_home_check = xTaskGetTickCount();
 
@@ -1813,6 +1816,7 @@ static void wifi_reconnect_task(void* pvParameters) {
 
         // Check if STA is already connected
         if (wifi_status.sta_connected) {
+            ap_client_pause_count = 0; // next disconnect gets the full AP-client grace period
             
             // --- STEP 1: HOME NETWORK PRIORITIZATION CHECK ---
             if (wifi_config.sta_home_priority[0] != '\0' && strcmp(wifi_config.sta_home_priority, "disabled") != 0) {
@@ -1917,12 +1921,19 @@ static void wifi_reconnect_task(void* pvParameters) {
             continue;
         }
         
-        // Check if AP has connected stations - pause reconnection to avoid channel switching
-        if (wifi_status.ap_connected_stations > 0) {
-            ESP_LOGI(TAG, "AP has %d connected stations, pausing STA reconnection to avoid channel switching", 
-                     wifi_status.ap_connected_stations);
+        // Check if AP has connected stations - pause reconnection to avoid channel switching,
+        // but only for a limited time. A phone that auto-joins the WiCAN AP in the car would
+        // otherwise block the home Wi-Fi reconnect indefinitely, and the device can go to
+        // sleep after parking without ever reaching the broker.
+        if (wifi_status.ap_connected_stations > 0 && ap_client_pause_count < AP_CLIENT_MAX_PAUSES) {
+            ESP_LOGI(TAG, "AP has %d connected stations, pausing STA reconnection to avoid channel switching (%d/%d)",
+                     wifi_status.ap_connected_stations, ap_client_pause_count + 1, AP_CLIENT_MAX_PAUSES);
+            ap_client_pause_count++;
             vTaskDelay(ap_client_check_delay); // Wait and check again, don't consume the disconnect event
             continue;
+        }
+        if (wifi_status.ap_connected_stations == 0) {
+            ap_client_pause_count = 0;
         }
         
         // Check retry limit
