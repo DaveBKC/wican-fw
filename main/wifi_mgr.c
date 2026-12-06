@@ -62,7 +62,7 @@ static uint8_t ap_stations_queue_storage[1 * sizeof(uint16_t)];
 #define WIFI_MGR_AUTH_FAIL_THRESHOLD 3
 #endif
 #ifndef WIFI_MGR_BAN_DURATION_MS
-#define WIFI_MGR_BAN_DURATION_MS 600000 // 10 minutes
+#define WIFI_MGR_BAN_DURATION_MS 120000 // 2 minutes (weak signal also causes handshake failures)
 #endif
 #ifndef WIFI_MGR_MAX_TRACKED_SSIDS
 #define WIFI_MGR_MAX_TRACKED_SSIDS 12 // primary + up to 11 fallbacks
@@ -1949,14 +1949,13 @@ static void wifi_reconnect_task(void* pvParameters) {
                 wifi_mgr_scan_select_and_connect();
                 ret = ESP_OK; // function itself triggers connect and logs
             } else {
+                // With no fallback networks there is nothing else to try, so never hold off on
+                // the only SSID. Handshake timeouts at the edge of range (e.g. pulling into the
+                // driveway) would otherwise block it for the whole ban period, and the device
+                // can go to sleep before it ever reconnects.
                 wifi_mgr_update_last_attempted_from_current_config();
-                if (wifi_status.last_attempted_ssid[0] && wifi_mgr_fs_should_skip(wifi_status.last_attempted_ssid)) {
-                    ESP_LOGW(TAG, "Current SSID '%s' is banned; deferring reconnect", wifi_status.last_attempted_ssid);
-                    ret = ESP_OK;
-                } else {
-                    apply_sta_ip_config(wifi_config.sta_ip_type, wifi_config.sta_static_ip, wifi_config.sta_netmask, wifi_config.sta_gateway, wifi_config.sta_dns);
-                    ret = esp_wifi_connect();
-                }
+                apply_sta_ip_config(wifi_config.sta_ip_type, wifi_config.sta_static_ip, wifi_config.sta_netmask, wifi_config.sta_gateway, wifi_config.sta_dns);
+                ret = esp_wifi_connect();
             }
             if (ret != ESP_OK) {
                 ESP_LOGE(TAG, "WiFi connect failed: %s", esp_err_to_name(ret));
